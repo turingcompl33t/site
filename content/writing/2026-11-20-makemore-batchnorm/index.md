@@ -4,30 +4,38 @@ date = 2026-12-02
 slug = 'makemore-batchnorm'
 description = 'Implementing Batch Normalization for a Small Network, and Exploring Network Robustness with Some Visualization Tools'
 tags = ['ai', 'language-models', 'neural-networks']
-draft = true
 +++
 
 In the [prior post]({{< relref "2026-11-17-makemore-init" >}}) in this series, we improved the performance of a neural network by correcting initialization issues. We explored the idea that initialization is an important factor in the overall performance of the network, and we looked at specific interventions to apply to achieve better performance through proper initialization. 
 
+We saw that initialization is important, but it's brittle, and in practice it's hard to arrive at good initialization settings for deep networks. Our example worked well because the network is small (only a single hidden layer). Deriving similarly-optimized values empirically for deeper networks would be much harder (if not infeasible).
+
+In this post, we'll explore a more scalable approach to robust optimization with neural networks: normalization. We'll implement the influential [batch normalization](https://arxiv.org/abs/1502.03167) technique from scratch with our toy network, and then we'll analyze how interventions like initialization settings and normalization influence the network's internals to improve performance. 
+
+All of the code for this post is in my [`makemore-and-friends` repository](https://github.com/turingcompl33t/makemore-and-friends/tree/master) on GitHub. As before, I derived the content for this post by following along with Andrej Karpathy's [YouTube series](https://www.youtube.com/watch?v=P6sfmUTpUmc&t=6304s) on neural networks and language models.
+
 ## TL;DR
 
-- We [implement batch normalization](#implementing-batch-normalization) for a toy network
+- We [implement batch normalization](#implementing-batch-normalization) for a toy network, and discuss the ramifications of the coupling it introduces between examples in the forward pass
+- We discuss a [real-world example](#a-real-world-example-resnet) of batch normalization in ResNet, and [review PyTorch's implementation](#pytorchs-batchnorm1d) of `BatchNorm1d`
+- We [modularize our own network implementation](#modularizing-the-implementation) to allow for more interesting experiments with deeper networks
+- We [analyze the statistical properties](#analyzing-the-network) of a deeper network, [examine](#an-integration-test) how initialization errors manifest in these analyses, and [observe](#bringing-back-batchnorm) how batch normalization makes the network more robust to these kinds of errors 
 
 ## Implementing Batch Normalization
 
-the precise settings of the init scales are not as important today as they used to be, thanks to modern innovations
+In the [previous post]({{< relref "2026-11-17-makemore-init" >}}) in this series, I worked through the process of deriving the optimal initialization settings for a small neural network. This initialization configuration came in the form of scaling, where we initialize parameter values randomly (e.g. sampled from a gaussian) and then multiply them by some scaling factor to update their magnitude. Scaling in this way allowed us to avoid high initial loss values and saturated activations.
 
-batch normalization is one such innovation; [batchnorm paper](https://arxiv.org/abs/1502.03167); makes it possible to train deep networks reliably
+In practice, the precise settings of such initialization scales are not as important today as they used to be, thanks to innovations in network architectures and training techniques. One such innovation is [normalization](https://en.wikipedia.org/wiki/Normalization_(machine_learning)), a technique that rescales the activation of hidden neurons within the network. 
 
-we saw before a desirable property of our hidden state pre-activations; not too small, and not too large; such values produce activations that saturate, and ultimately lead to weaker optimization (gradients are lost during backprop)
+To see how normalization helps train deep networks, consider the discussion from the previous post. We saw that it's desirable to have hidden-state pre-activations that are in a "Goldilocks zone"--not too small, and not too large. Values on the extremes produce activations that saturate, and ultimately lead to weaker optimization because gradients are lost during backpropagation.
 
-want this to be roughly unit gaussian (mean 0, variance 1)
+[Batch normalization](https://arxiv.org/abs/1502.03167) is one example of a normalization technique that addresses this problem. The insight of batch normalization (or batch norm) is that **if we want the pre-activations to have a specific distribution, like unit gaussian, we can just normalize them** to have this property. Instead of searching for optimal values for the network's initialization in order to make the pre-activations look nice, we can just run a normalization step between the pre-activations and the activation function to ensure that the inputs look the way we want them to. 
 
-insight from batchnorm -> just take hidden states and normalize them to be guassian because that is what we want
+Below, we'll implement batch norm on top of the neural network implementation from [last time]({{< relref "2026-11-17-makemore-init" >}}). The code for the first part of this post is in the [`mlp_batchnorm.ipynb`](https://github.com/turingcompl33t/makemore-and-friends/blob/master/makemore/src/notebooks/mlp_batchnorm.ipynb) notebook.
 
-**starting work**
+### The Forward Pass
 
-current state of the forward pass:
+The current state of our forward pass looks like:
 
 ```python
 # embed the characters into vectors
@@ -43,103 +51,92 @@ logits = h @ W2 + b2
 loss = F.cross_entropy(logits, Yb)  # loss function
 ```
 
-interested in the hidden states, pre-activation:
-
-```python
-hpreact = embcat @ W1 + b1
-```
-
-this has shape:
+As I alluded to above, the goal with batch norm is to normalize the hidden layer's pre-activations to ensure that the inputs to the activation function (in this case, tanh) are well-behaved. Therefore, we're interested in applying normalization to `hpreact`. This is a tensor that has shape:
 
 ```python
 hpreact.shape
 # torch.Size([32, 200])
 ```
 
-this is the batch size (32) by the number of neurons in the hidden layer (200)
-
-the transformation that we want to implement looks like this:
+This is the batch size (32) by the number of neurons in the hidden layer (200). The transformation that we want to implement for batch norm, as described in the [original paper](https://arxiv.org/abs/1502.03167), looks like this:
 
 ![Algorithm 1 from the batch normalization paper: compute the mini-batch mean and variance, normalize each input by subtracting the mean and dividing by the square root of the variance plus epsilon, then scale by gamma and shift by beta](img/batchnorm.png)
 _Source: [Ioffe and Szegedy](https://arxiv.org/abs/1502.03167), Algorithm 1._
 
-first we compute the mean across all pre-activations in the batch:
+First we compute the mean across all pre-activations in the batch:
 
 ```python
 hpreact.mean(dim=0, keepdim=True)
 ```
 
-`dim=0` selects the dimension that we reduce across, in this case the batch, which is dimension 0 of the tensor. `keepdim=True` prevents torch from squeezing out the leftover dimension:
+Here, `dim=0` selects the dimension that we reduce across, in this case the batch, which is dimension 0 of the tensor. `keepdim=True` prevents torch from squeezing out the leftover dimension:
 
 ```python
 hpreact.mean(dim=0, keepdim=True).shape
 # torch.Size([1, 200])
 ```
 
-we can compute the standard deviation of the pre-activations analogously:
+We can compute the standard deviation of the pre-activations analogously[^std-vs-var]:
 
 ```python
 hpreact.std(dim=0, keepdim=True)
 ```
 
-now we need to apply the transformation:
+[^std-vs-var]: I use standard deviation here instead of variance, even though the paper explicitly computes variance. This is really just a shortcut. In the normalization step, the square root of the variance is taken (the denominator). Computing the standard deviation initially just cuts out this additional square root. [Later](#modularizing-the-implementation), I adopt the variance-based calculation to match the paper and PyTorch.
 
-```bash
+Now we can apply the transformation by subtracting the mean and dividing by the standard deviation, element-wise:
+
+```python
 hpreact = (hpreact - hpreact.mean(dim=0, keepdim=True)) / hpreact.std(dim=0, keepdim=True)
 ```
 
-notice that all of these operations are differentiable, so this is valid from the perspective of we can continue to optimize via gradient descent in the presence of batchnorm.
+Notice that all of these operations are differentiable, so we can continue to optimize via gradient descent in the presence of batch norm.
 
-we could in-principle train with this transformation as-is. but we wont achieve a good result because it continues to force the distribution to be unit guassian throughout training. we only want it to be this way at initialization. after this, we want the optimization process to be able to guide how the distribution should look.
+Now, the first three steps of the algorithm in the figure are complete. We could in principle train with this transformation as-is. But we won't achieve a good result because it continues to force the distribution to be unit gaussian throughout training. In practice, we only want it to be this way at initialization. After the first forward pass, we want the optimization process to be able to guide how the distribution should look, within the confines of being roughly unit gaussian.
 
-this is where the last component of the algorithm comes from, scale and shift; we make this work by adding new parameters that are learned during the optimization process that control the scale and shift:
+This is where the last component of the algorithm comes in: scale and shift. We add two additional trainable parameters to the network, thereby allowing the optimization process to guide the normalization layer:
 
 ```python
+# in network initialization
 bngain = torch.ones((1, hidden_layer_size))
 bnbias = torch.zeros((1, hidden_layer_size))
 ```
 
-and then we integrate these with the calculation:
+We integrate these with the calculation:
 
 ```python
 hpreact = (hpreact - hpreact.mean(dim=0, keepdim=True)) / hpreact.std(dim=0, keepdim=True)
 hpreact = bngain * hpreact + bnbias
 ```
 
-now the network has more ability to "play" with this distribution.
-
-now we can optimize and check performance.
+This completes the implementation of batch norm for this small network. Now we can optimize and compare the performance with our previous runs. With batch normalization applied, I achieve the following train and validation losses:
 
 ```
 train = 2.0668270587921143
 val   = 2.104844808578491
 ```
 
-the results are comparable to what we've observed previously; see the [loss log](#unabridged-loss-log). we dont expect to see huge changes here though because this network is so simple. in the [previous post]({{< relref "2026-11-17-makemore-init" >}}) we were able to efficiently compute the way the initialization should look in order to make the pre-activations look the way they should. in a deeper network, however, such a manual calculation would likely be infeasible, and this is where the real benefit of this technique would show. applying a batchnorm layer in such cases is straightforward.
+The results are comparable to what we've observed previously (see the [loss log](#unabridged-loss-log)). We shouldn't expect to see huge changes here, though, because this network is so simple. In the [previous post]({{< relref "2026-11-17-makemore-init" >}}) we were able to efficiently compute the way the initialization should look in order to make the pre-activations behave, which is the same thing that batch normalization achieves here. In a deeper network, however, such a manual calculation would likely be infeasible, and this is where the real benefit of this technique would show. Where well-behaved pre-activations might be difficult or impossible to obtain through initialization alone in such a situation, applying a batch norm layer remains straightforward.
 
-typical to apply batchnorm layers throughout the network after linear layers like we have here.
+### The Cost of Stability
 
-## the cost of stability
+Batch normalization adds a strange feature to our network: coupling between the individual examples in a batch.
 
-batchnorm added a strange feature to our network
+Originally, we added batches to make training more efficient. Without a normalization step, the batch computation effectively treated each example independently, and the batch was merely an efficiency addition.
 
-we added batches to make training more efficient; this is fine. previously, the batch computation effectively treated each example independently, and the batch was merely an efficiency addition
+Now, however, with batch norm, examples are no longer independent. The pre-activations, and therefore the final logits the network produces, are now a function of both an individual example and all of the other examples that are included in its batch.
 
-now, however, with batchnorm, examples are no longer independent. the pre-activations, and therefore the final logits the network produces, are now a function of an individual example, and all of the other examples that are included in its batch
+This coupling introduces a kind of "jitter" for the activations. The activation values for a particular example now depend on the other examples that are included in the same batch, thanks to the normalization step. This ultimately influences the logits produced by the network's output layer as well.
 
-introduces "jitter" for the activations, and therefore the logits, that depends on the other examples
+This sounds like a bad thing, and conceptually it is. In practice, however, this "jitter" introduces a kind of regularization. It's harder for the network to overfit, and it reduces the need for explicit regularizers like [dropout](https://dl.acm.org/doi/10.5555/2627435.2670313)[^paper].
 
-might think this is a bad thing, but actually ends up being a kind of regularization; makes it harder for the network to overfit
+[^paper]: See the [batch norm paper](https://arxiv.org/pdf/1502.03167), section 3.4.
 
-no one likes this fact that examples in a batch are coupled mathematically; people have been trying to remove it because they don't like this property, but its hard because it works well
+### Sampling with Batch Norm
 
-## next thing
+The coupling that batch norm introduces among the examples in a batch creates another problem. How do we sample from this network now that the concept of the batch is baked into the forward pass? If we only have a single example, what values do we use for the batch mean and standard deviation when we apply batch normalization?
 
-how do we sample from this network now that the concept of the batch is baked into the forward pass? the network expects batches
-
-the paper suggests the following
-
-calibrate the batchnorm for the entire training set one time, at the end of training.
+The [paper](https://arxiv.org/abs/1502.03167) suggests the following answer: calibrate the batch norm for the entire training set one time, at the end of training. That is, compute the mean and standard deviation of the examples over the entire training set, and then save these values to use later during inference. In our setup, computing these values looks like:
 
 ```python
 with torch.no_grad():
@@ -151,9 +148,7 @@ with torch.no_grad():
     bnstd = hpreact.std(dim=0, keepdim=True)
 ```
 
-we basically just run the forward pass for the entire training set, up to the pre-activations, and then calculate the batchnorm stats.
-
-then we use these calibrated values in our evaluation code:
+Essentially, we run the forward pass for the entire training set, up to the pre-activations, and then calculate the batch norm statistics from this. We can then use these calibrated values in our evaluation code to compute the loss over a specified split:
 
 ```python
 def split_loss(split) -> float:
@@ -163,29 +158,30 @@ def split_loss(split) -> float:
     # ...
 ```
 
-the result is essentially identical:
+This works, but it's inconvenient to have to run this separate step after training completes to calibrate the network's batch norm. An alternative solution is to compute the mean and standard deviation in a "running" manner, during training, updating them with each optimization step.
 
-```
-train = 2.0668270587921143
-val   = 2.1049270629882812
-```
-
-we can also compute this in a running manner during training, instead of in a separate step after training:
+At network initialization, we establish tensors to track the mean and standard deviation for each activation in the hidden layer:
 
 ```python
 # network initialization
 bnmean_running = torch.zeros((1, hidden_layer_size))
 bnstd_running = torch.ones((1, hidden_layer_size))
+```
 
+Then, in the training loop, we update these values by a small amount based on the batch mean and standard deviation computed in this iteration:
+
+```python
 # in training loop
 with torch.no_grad():
     bnmean_running = 0.999 * bnmean_running + 0.001 * bnmeani
     bnstd_running = 0.999 * bnstd_running + 0.001 * bnstdi
 ```
 
-the running values are not updated with gradient descent; they're just updated via small nudges in each iteration.
+Note that we're not learning these running values with gradient descent (the `no_grad()` context manager makes that even more explicit). Instead, we're just updating them via small nudges in each iteration[^momentum].
 
-now we can compare what we get from this method vs the batch computation over the entire training set
+[^momentum]: The magnitude of this nudge is called the [_momentum_](https://docs.pytorch.org/docs/2.15/generated/torch.nn.BatchNorm1d.html) in the context of batch normalization. I describe this value in more detail [later](#pytorchs-batchnorm1d).
+
+Now we can compare what we get from this method against the batch computation over the entire training set:
 
 ```python
 (bnmean.abs() - bnmean_running.abs()).mean()
@@ -194,18 +190,11 @@ now we can compare what we get from this method vs the batch computation over th
 # tensor(0.0231)
 ```
 
-and they have almost no effect on the final loss values:
-
-```
-train = 2.066591501235962
-val   = 2.1050572395324707
-```
-
-this is the way batchnorm is implemented in pytorch
+The values are nearly identical. This is the way batch norm is implemented in PyTorch, and it will serve as the basis for our own implementation [later in this post](#modularizing-the-implementation).
 
 ## A Real World Example: ResNet
 
-Now that we've completed a simple implementation of batch normalization, and explored its utility in the training process, its useful to take a step back and examine how the technique is employed in a "real world" neural network. Doing so confirms the faithfulness of our implementation, and also provides an opportunity to discuss some of the distinctions between it and a production version.
+Now that we've completed a simple implementation of batch normalization, and explored its utility in the training process, it's useful to take a step back and examine how the technique is employed in a "real world" neural network. Doing so confirms the faithfulness of our implementation, and also provides an opportunity to discuss some of the distinctions between it and a production version.
 
 We'll use the Residual Neural Network (ResNet) as this production exemplar. ResNet was introduced by the paper [_Deep Residual Learning for Image Recognition_](https://arxiv.org/abs/1512.03385) by He et al. in 2015. The architecture won first place in both the 2015 [ILSVRC](https://www.reddit.com/r/MachineLearning/comments/3w88it/imagenet_ilsvrc_2015_results/) and [COCO](http://mscoco.org/dataset/#detections-challenge2015) computer vision competitions.
 
@@ -220,7 +209,7 @@ The architectural differences between ResNet and the others are unimportant for 
 
 [^basicblock]: The torchvision implementation also contains a [`BasicBlock`](https://github.com/pytorch/vision/blob/4174d08e42fb04453a373a1208bb086913347adf/torchvision/models/resnet.py#L59). The block that is utilized as the building block for the larger network is determined at construction time, via an [argument](https://github.com/pytorch/vision/blob/4174d08e42fb04453a373a1208bb086913347adf/torchvision/models/resnet.py#L169) passed to the constructor. The [comment](https://github.com/pytorch/vision/blob/4174d08e42fb04453a373a1208bb086913347adf/torchvision/models/resnet.py#L109) at the top of the `Bottleneck` class suggests that the `Bottleneck` implementation is a slightly refined version of `BasicBlock` that achieves better performance in practice.
 
-There are a couple different aspects of the implementation of `Bottleneck` relevant to the comparison with our implementation and employment of batch normalization. The first is the [class constructor](https://github.com/pytorch/vision/blob/4174d08e42fb04453a373a1208bb086913347adf/torchvision/models/resnet.py#L117) (`__init__`):
+There are a couple of different aspects of the implementation of `Bottleneck` relevant to the comparison with our implementation and employment of batch normalization. The first is the [class constructor](https://github.com/pytorch/vision/blob/4174d08e42fb04453a373a1208bb086913347adf/torchvision/models/resnet.py#L117) (`__init__`):
 
 ```python
 class Bottleneck(nn.Module):
@@ -256,7 +245,7 @@ class Bottleneck(nn.Module):
 
 This is where network initialization takes place, at the block level. The normalization step for the block is configured by the `norm_layer` parameter. If no explicit `norm_layer` is passed by the caller, the implementation defaults to an instance of `BatchNorm2d`--a two-dimensional implementation of batch normalization commonly used for image data.
 
-So ResNet uses batch normalization, but the way it actually employs it is only evident in the foward pass, implemented by [`.forward()`](https://github.com/pytorch/vision/blob/4174d08e42fb04453a373a1208bb086913347adf/torchvision/models/resnet.py#L143):
+So ResNet uses batch normalization, but the way it actually employs it is only evident in the forward pass, implemented by [`.forward()`](https://github.com/pytorch/vision/blob/4174d08e42fb04453a373a1208bb086913347adf/torchvision/models/resnet.py#L143):
 
 ```python
 def forward(self, x: Tensor) -> Tensor:
@@ -282,7 +271,7 @@ def forward(self, x: Tensor) -> Tensor:
     return out
 ```
 
-The block structure is visible here in the constructor, and a pattern repeats three times:
+The block structure is visible here in the forward pass, and a pattern repeats three times:
 
 1. convolution
 2. batch normalization
@@ -304,7 +293,7 @@ hpreact = bngain * hpreact + bnbias
 h = torch.tanh(hpreact)
 ```
 
-Where ResNet employs a convolution, we use a linear layer because we're working with text data instead of images. Similarly, where ResNet uses ReLU for its nonlinearity, we use hyberolic tangent.
+Where ResNet employs a convolution, we use a linear layer because we're working with text data instead of images. Similarly, where ResNet uses ReLU for its nonlinearity, we use hyperbolic tangent.
 
 It turns out that this is an archetypal structure in the forward pass of a neural network, reflected in both ResNet and our implementation:
 
@@ -312,9 +301,9 @@ It turns out that this is an archetypal structure in the forward pass of a neura
 2. normalization
 3. nonlinearity
 
-Furthermore, our prelimary results above point towards _why_ such a structure is common. A normalization step like batch normalization stabilizes the training process for a network; it allows us to achieve good behavior during optimization even when we can't determine an ideal initial setting for the network's parameters. Later on, we'll discuss stability in more detail, and look specifically at how normalization helps us achieve it.
+Furthermore, our preliminary results above point towards _why_ such a structure is common. A normalization step like batch normalization stabilizes the training process for a network; it allows us to achieve good behavior during optimization even when we can't determine an ideal initial setting for the network's parameters. Later on, we'll discuss stability in more detail, and look specifically at how normalization helps us achieve it.
 
-## Pytorch's `BatchNorm1d`
+## PyTorch's `BatchNorm1d`
 
 We saw above that the default normalization layer in ResNet is `BatchNorm2d`, automatically applied in the constructor for `Bottleneck` if no caller-supplied normalization callback is provided. ResNet uses a two-dimensional implementation of batch normalization because the network is designed for computer vision tasks where the input has two-dimensional spatial structure. Our network is designed for text, and our implementation of batch normalization has only a single dimension. Luckily, PyTorch includes the implementation of a number of different [normalization layers](https://docs.pytorch.org/docs/2.15/nn.html#normalization-layers), including the one-dimensional implementation of batch normalization, [`BatchNorm1d`](https://docs.pytorch.org/docs/2.15/generated/torch.nn.BatchNorm1d.html#torch.nn.BatchNorm1d). 
 
@@ -328,7 +317,7 @@ class BatchNorm1d(num_features, eps=1e-05, momentum=0.1, affine=True, track_runn
 
 The class documentation states that the module applies batch normalization over the input, according to the formula:
 
-$$y = \frac{x - E[x]}{\sqrt{Var[X] - \epsilon}} * \gamma + \beta$$
+$$y = \frac{x - E[x]}{\sqrt{Var[x] + \epsilon}} * \gamma + \beta$$
 
 A difference to notice between the PyTorch implementation and ours is that PyTorch expresses the normalization in terms of the mean and variance, whereas we do so in terms of mean and standard deviation. 
 
@@ -357,7 +346,7 @@ with torch.no_grad():
     bnstd_running = 0.999 * bnstd_running + 0.001 * bnstdi
 ```
 
-In `BatchNorm1d`, the default value for `momentum` is `0.01`, or 10x larger than our value. A heuristic that we can use here is that momentum can be larger with larger batch sizes. In our case, the small batch size of 32 suggests that a smaller value for `momentum` is appropriate.
+In `BatchNorm1d`, the default value for `momentum` is `0.1`, or 100x larger than our value. A heuristic that we can use here is that momentum can be larger with larger batch sizes. In our case, the small batch size of 32 suggests that a smaller value for `momentum` is appropriate.
 
 The `affine` parameter controls whether the batch normalization layer contains learnable parameters. In our implementation, we called these gain (`bngain`) and bias (`bnbias`), while in PyTorch they are referred to as $\gamma$ and $\beta$. Our implementation always assumes that the normalization layer contains learnable parameters.
 
@@ -417,7 +406,7 @@ b1 = torch.randn(hidden_layer_size, generator=g) * 0.01
 
 The dimensions of the weight matrix and the bias vector are now specified explicitly by the parameters `fan_in` and `fan_out`; this keeps knowledge of the higher-level architecture out of the implementation of the layer. 
 
-To initialize the weight matrix, we sample randomly from a guassian and then scale by dividing by the square root of the `fan_in`. This is identical to the initialization performed previously through the `kaimining_init_scale`, apart from the fact that we don't apply the _gain_ (5/3) in the numerator[^previous]. We'll apply this later when we construct the network, outside of the layer itself.
+To initialize the weight matrix, we sample randomly from a gaussian and then scale by dividing by the square root of the `fan_in`. This is identical to the initialization performed previously through the `kaiming_init_scale`, apart from the fact that we don't apply the _gain_ (5/3) in the numerator[^previous]. We'll apply this later when we construct the network, outside of the layer itself.
 
 [^previous]: See the [previous post]({{< relref "2026-11-17-makemore-init" >}}) for more details on Kaiming initialization.
 
@@ -543,17 +532,17 @@ Scaling down the initial parameters for the final layer fixes the network's high
 
 The optimization loop code is effectively unchanged from the hand-rolled version shown earlier in this post. The complete source is available [on GitHub](https://github.com/turingcompl33t/makemore-and-friends/blob/master/makemore/src/notebooks/mlp_pytorch.ipynb).
 
-With the network initialized and the optimization steps available, we can start to analyze our network with an eye towards how initialization influences various statistical properties. The following sections each describe an indiviudal property we can examine and how it can be used to detect improper initialization.
+With the network initialized and the optimization steps available, we can start to analyze our network with an eye towards how initialization influences various statistical properties. The following sections each describe an individual property we can examine and how it can be used to detect improper initialization.
 
 ### The Activation Distribution
 
-The first property we can examine is the _activation distribution_. This is the value produced by each of the network's tanh layers. We can run optimization for a single step and then plot the distribution of these activations for each tanh layer in the network:
+The first property we can examine is the _activation distribution_. This is the distribution of values produced by each of the network's tanh layers. We can run optimization for a single step and then plot the distribution of these activations for each tanh layer in the network:
 
 ![Histogram of tanh activations for layers 1, 3, 5, 7, and 9 with gain 5/3. Layer 1 spikes sharply at -1 and 1, while the deeper layers have similar, roughly flat distributions with mild bumps at the extremes](img/activation_baseline_initial.png)
 
 We can see a couple of things in this initial plot. Layer 1 has the highest proportion of activations that are saturated at the extremes (-1 and 1). After this, the remaining four layers show relatively similar distributions for their activations. 
 
-We haven't applied batch normalization yet, so the reason that the distribution of our activations looks reasonable is because we applied scaling to the weights in each linear layer of the network. Specifically, we initiliaze the weights to be randomly sampled from a guassian (mean 0, variance 1), and then scaled according to [Kaiming init](https://docs.pytorch.org/docs/2.14/nn.init.html#torch.nn.init.kaiming_normal_).
+We haven't applied batch normalization yet, so the reason that the distribution of our activations looks reasonable is because we applied scaling to the weights in each linear layer of the network. Specifically, we initialize the weights to be randomly sampled from a gaussian (mean 0, variance 1), and then scaled according to [Kaiming init](https://docs.pytorch.org/docs/2.14/nn.init.html#torch.nn.init.kaiming_normal_).
 
 We can see the effect of this initialization by updating the scaling and re-plotting the activations. For instance, if we set the gain to `1` instead of `5/3` (effectively, no gain) the distribution looks like:
 
@@ -583,7 +572,7 @@ The final layer has the widest, flattest distribution, and each earlier layer is
 
 ![Histogram of gradients for tanh layers 1 through 9 with gain 3. Layer 1 has the widest, flattest distribution, and each later layer is progressively narrower and taller, with layer 9 peaking sharply near zero](img/gradient_baseline_high.png)
 
-The opposite occurs. The first layer has the widest, flattest distribution and each later layer is progressively narrower and taller, with the final layer concetrating near zero. Gradients explode as we progress through the backward pass. In both cases, the gradient distributions change as we progress backwards through the network, and this phenomenon indicates instability.
+The opposite occurs. The first layer has the widest, flattest distribution and each later layer is progressively narrower and taller, with the final layer concentrating near zero. Gradients explode as we progress through the backward pass. In both cases, the gradient distributions change as we progress backwards through the network, and this phenomenon indicates instability.
 
 ### Weight Gradient Distribution
 
@@ -605,7 +594,7 @@ The final layer has gradients that are much larger in magnitude than the remaind
 
 The gradients in the last layer are about 10x greater than those for the remainder of the layers, meaning that we would be training this layer 10x faster than the others.
 
-Another way of seeing this is the _gradient to data ratio_: what is the scale of the gradient relative to the scale of the data? This focuses the analysis on the thing that actually matters, because the magnitude of the gradient matters only insofar as it influences the parameter update that will occur. When we look at this ration, we see that the values of the gradients are generally 1000x smaller than the values in data, apart from the final layer, which has gradients that are slightly larger than the data.
+Another way of seeing this is the _gradient to data ratio_: what is the scale of the gradient relative to the scale of the data? This focuses the analysis on the thing that actually matters, because the magnitude of the gradient matters only insofar as it influences the parameter update that will occur. When we look at this ratio, we see that the values of the gradients are generally 1000x smaller than the values in the data, apart from the final layer, which has gradients that are slightly larger than the data.
 
 In this particular instance, we introduced this problem by scaling the final linear layer in order to fix the high initial loss. Luckily, the problem largely fixes itself after a small number of iterations (here, after 1,000):
 
@@ -630,7 +619,7 @@ The plot includes a reference line at `1e-3`, which represents the case where up
 
 [^udr]: `1e-3` is a heuristic. It means each step changes a weight by about 0.1% of its scale, which is small enough that noisy mini-batch updates average out and large enough that weights can move substantially over a few thousand steps.
 
-We determined our learning rate in the [previous post]({{< relref "2026-11-17-makemore-init" >}}) through some experimentation; we know the value is reasonable, so its not surprising that our ratios here look good. We can examine how this plot changes when we tweak the learning rate. With a learning rate that is too low (`0.001`), the ratio for most of the layers falls well under the reference:
+We determined our learning rate in the [previous post]({{< relref "2026-11-17-makemore-init" >}}) through some experimentation; we know the value is reasonable, so it's not surprising that our ratios here look good. We can examine how this plot changes when we tweak the learning rate. With a learning rate that is too low (`0.001`), the ratio for most of the layers falls well under the reference:
 
 ![Log10 update-to-data ratio over 1,000 iterations with learning rate 0.001. Params 0 through 9 sit far below the -3 reference line, between about -6 and -5, while the final layer, param 11, stays just above it near -2.7](img/udr_baseline_low.png)
 
@@ -647,9 +636,9 @@ We've now seen four different analysis tools we can use to diagnose issues in a 
 - The gradient distribution for the weight matrices maintained by the [linear layers](#weight-gradient-distribution)
 - The [update-to-data ratio](#update-to-data-ratio) for the network's weight matrices as a function of training step
 
-Each of these tools inspect a different part of the network's architecture, and reveal faulty design and configurations in slightly different ways. Put another way, errors in the network _manifest_ differently across these four analyses. We've seen some examples of how these errors manifest in isolation above. Now, I want to look at how a single initialization error manifests across all four of the tools.
+Each of these tools inspects a different part of the network's architecture, and reveals faulty design and configurations in slightly different ways. Put another way, errors in the network _manifest_ differently across these four analyses. We've seen some examples of how these errors manifest in isolation above. Now, I want to look at how a single initialization error manifests across all four of the tools.
 
-[Kaiming et al.](https://arxiv.org/abs/1502.01852) tell us to scale our weights at initialization time by dividing by the square root of the layer's fan-in[^in-or-out]. Suppose that we neglect to apply this scaling:
+[He et al.](https://arxiv.org/abs/1502.01852) tell us to scale our weights at initialization time by dividing by the square root of the layer's fan-in[^in-or-out]. Suppose that we neglect to apply this scaling:
 
 [^in-or-out]: This is a simplification. The [paper](https://arxiv.org/abs/1502.01852) actually describes how we can scale by dividing by the square root of the fan-in or the square root of the fan-out. The former optimizes for stability in the forward pass while the latter for stability in the backward pass. They find that, in practice, both work.
 
@@ -745,3 +734,46 @@ We can recover solid performance here by updating the learning rate (multiplying
 ![Log10 update-to-data ratio over 1,000 iterations with batch normalization and a 10x higher learning rate. The hidden layers settle just above the -3 reference line, params 1 and 21 near -2.6, and the embedding, param 0, near -2.1](img/udr_batchnorm_fixed.png)
 
 Now the updates are roughly in line with where they should be.
+
+## Appendix
+
+This section contains additional content for this post.
+
+### Unabridged Loss Log
+
+This contains the unabridged loss log, with results continued from the [previous post]({{< relref "2026-11-17-makemore-init" >}}).
+
+Baseline:
+
+```
+train = 2.1189258098602295
+val   = 2.160738468170166
+```
+
+After fixing the initial loss:
+
+```
+train = 2.0693347454071045
+val   = 2.1326169967651367
+```
+
+After fixing `tanh` saturation:
+
+```
+train = 2.036147117614746
+val   = 2.101691484451294
+```
+
+After adding Kaiming initialization:
+
+```
+train = 2.0376644134521484
+val   = 2.106989622116089
+```
+
+With batch normalization:
+
+```
+train = 2.0668270587921143
+val   = 2.104844808578491
+```
