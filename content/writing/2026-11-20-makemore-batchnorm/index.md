@@ -1,19 +1,19 @@
 +++
-title = 'Network Stability and Normalization'
+title = 'Network Robustness and Normalization'
 date = 2026-12-02
 slug = 'makemore-batchnorm'
-description = 'TODO'
+description = 'Implementing Batch Normalization for a Small Network, and Exploring Network Robustness with Some Visualization Tools'
 tags = ['ai', 'language-models', 'neural-networks']
 draft = true
 +++
 
-In the [prior post]({{< relref "2026-11-17-makemore-init" >}}) in this series, we worked through (a simplification of) the techniques in [_A Neural Probabilistic Language Model_](https://www.jmlr.org/papers/volume3/bengio03a/bengio03a.pdf) (Bengio et al., 2003) to build a multi-layer perceptron that performs next-token prediction.
+In the [prior post]({{< relref "2026-11-17-makemore-init" >}}) in this series, we improved the performance of a neural network by correcting initialization issues. We explored the idea that initialization is an important factor in the overall performance of the network, and we looked at specific interventions to apply to achieve better performance through proper initialization. 
 
 ## TL;DR
 
-TODO
+- We [implement batch normalization](#implementing-batch-normalization) for a toy network
 
-## Notes
+## Implementing Batch Normalization
 
 the precise settings of the init scales are not as important today as they used to be, thanks to modern innovations
 
@@ -60,7 +60,8 @@ this is the batch size (32) by the number of neurons in the hidden layer (200)
 
 the transformation that we want to implement looks like this:
 
-![Algorithm 1 from the batch normalization paper: compute the mini-batch mean and variance, normalize each input by subtracting the mean and dividing by the square root of the variance plus epsilon, then scale by gamma and shift by beta](batchnorm.png)
+![Algorithm 1 from the batch normalization paper: compute the mini-batch mean and variance, normalize each input by subtracting the mean and dividing by the square root of the variance plus epsilon, then scale by gamma and shift by beta](img/batchnorm.png)
+_Source: [Ioffe and Szegedy](https://arxiv.org/abs/1502.03167), Algorithm 1._
 
 first we compute the mean across all pre-activations in the batch:
 
@@ -212,7 +213,8 @@ Our goal is to examine the implementation of ResNet and cross-reference it with 
 
 The architecture diagram from the [original paper](https://arxiv.org/abs/1512.03385) compares ResNet (far right) with two alternative architectures for the ImageNet competition:
 
-![Side-by-side architecture diagrams from the ResNet paper: VGG-19, a 34-layer plain network, and a 34-layer residual network whose stacked convolutional layers are bridged by skip connections](https://debuggercafe.com/wp-content/uploads/2021/04/resnet_architecture-2.png)
+![Side-by-side architecture diagrams from the ResNet paper: VGG-19, a 34-layer plain network, and a 34-layer residual network whose stacked convolutional layers are bridged by skip connections](img/resnet_architecture.png)
+_Source: [He et al.](https://arxiv.org/abs/1512.03385), Figure 3._
 
 The architectural differences between ResNet and the others are unimportant for our purposes here. What is important is the fact that each box in the architecture diagram for ResNet, which represents a layer in the network, is implemented by an instance of the [`Bottleneck`](https://github.com/pytorch/vision/blob/4174d08e42fb04453a373a1208bb086913347adf/torchvision/models/resnet.py#L108) class from the torchvision implementation[^basicblock].
 
@@ -547,7 +549,7 @@ With the network initialized and the optimization steps available, we can start 
 
 The first property we can examine is the _activation distribution_. This is the value produced by each of the network's tanh layers. We can run optimization for a single step and then plot the distribution of these activations for each tanh layer in the network:
 
-![Histogram of tanh activations for layers 1, 3, 5, 7, and 9 with gain 5/3. Layer 1 spikes sharply at -1 and 1, while the deeper layers have similar, roughly flat distributions with mild bumps at the extremes](activation_baseline_initial.png)
+![Histogram of tanh activations for layers 1, 3, 5, 7, and 9 with gain 5/3. Layer 1 spikes sharply at -1 and 1, while the deeper layers have similar, roughly flat distributions with mild bumps at the extremes](img/activation_baseline_initial.png)
 
 We can see a couple of things in this initial plot. Layer 1 has the highest proportion of activations that are saturated at the extremes (-1 and 1). After this, the remaining four layers show relatively similar distributions for their activations. 
 
@@ -555,13 +557,13 @@ We haven't applied batch normalization yet, so the reason that the distribution 
 
 We can see the effect of this initialization by updating the scaling and re-plotting the activations. For instance, if we set the gain to `1` instead of `5/3` (effectively, no gain) the distribution looks like:
 
-![Histogram of tanh activations for layers 1 through 9 with gain 1. Layer 1 is spread across the full range from -1 to 1, and each deeper layer is progressively more concentrated around zero](activation_baseline_low.png)
+![Histogram of tanh activations for layers 1 through 9 with gain 1. Layer 1 is spread across the full range from -1 to 1, and each deeper layer is progressively more concentrated around zero](img/activation_baseline_low.png)
 
 Now the activations trend towards zero as we progress deeper into the network in the forward pass. tanh is a "squashing" function, so without the gain applied at each layer, the values continue to get smaller through each layer.
 
 Setting the gain to a value that is too high, like `3`, is also problematic:
 
-![Histogram of tanh activations for layers 1 through 9 with gain 3. Every layer has tall spikes at -1 and 1 and very few values in between, showing heavy saturation](activation_baseline_high.png)
+![Histogram of tanh activations for layers 1 through 9 with gain 3. Every layer has tall spikes at -1 and 1 and very few values in between, showing heavy saturation](img/activation_baseline_high.png)
 
 Now the inputs to the activation function are too high in magnitude, resulting in most of the activations being saturated at the extremes of the distribution (-1 and 1).
 
@@ -569,17 +571,17 @@ Now the inputs to the activation function are too high in magnitude, resulting i
 
 We can perform the same analysis on the backward pass of the network by inspecting the distribution of the gradients. Here, we plot the distribution of the gradients for each of the tanh layers in the network:
 
-![Histogram of gradients for tanh layers 1 through 9 with gain 5/3. All five layers overlap as similar bell-shaped curves centered at zero, spanning roughly -0.001 to 0.001](gradient_baseline_initial.png)
+![Histogram of gradients for tanh layers 1 through 9 with gain 5/3. All five layers overlap as similar bell-shaped curves centered at zero, spanning roughly -0.001 to 0.001](img/gradient_baseline_initial.png)
 
 The gradient distribution looks reasonable. In general, the property we hope to observe is that all of the layers here have roughly the same distribution, and the gradients are not shrinking or exploding as we progress backward through the network.
 
 We can again play with the gain here to see how an improperly initialized network manifests in the gradients. With a gain of `0.5` (too low):
 
-![Histogram of gradients for tanh layers 1 through 9 with gain 0.5. Layer 9 has the widest, flattest distribution, and each earlier layer is progressively narrower and taller, with layer 1 a sharp spike at zero](gradient_baseline_low.png)
+![Histogram of gradients for tanh layers 1 through 9 with gain 0.5. Layer 9 has the widest, flattest distribution, and each earlier layer is progressively narrower and taller, with layer 1 a sharp spike at zero](img/gradient_baseline_low.png)
 
 The final layer has the widest, flattest distribution, and each earlier layer is progressively narrower, concentrating around zero. Gradients vanish as they flow backward. With a gain of `3` (too high):
 
-![Histogram of gradients for tanh layers 1 through 9 with gain 3. Layer 1 has the widest, flattest distribution, and each later layer is progressively narrower and taller, with layer 9 peaking sharply near zero](gradient_baseline_high.png)
+![Histogram of gradients for tanh layers 1 through 9 with gain 3. Layer 1 has the widest, flattest distribution, and each later layer is progressively narrower and taller, with layer 9 peaking sharply near zero](img/gradient_baseline_high.png)
 
 The opposite occurs. The first layer has the widest, flattest distribution and each later layer is progressively narrower and taller, with the final layer concetrating near zero. Gradients explode as we progress through the backward pass. In both cases, the gradient distributions change as we progress backwards through the network, and this phenomenon indicates instability.
 
@@ -587,7 +589,7 @@ The opposite occurs. The first layer has the widest, flattest distribution and e
 
 We can perform the same analysis of the gradient distribution for the weight matrices in the network's linear layers. Where the gradient distribution for the activations looked good with a gain of `5/3`, the same distribution for the weight matrices tells a different story:
 
-![Histogram of weight gradients for the linear layers 0 through 11 at initialization. Layers 0 through 9 are narrow spikes at zero, while the final layer 11, shaped 100 by 27, spreads far wider, from about -0.14 to 0.15](weight_baseline.png)
+![Histogram of weight gradients for the linear layers 0 through 11 at initialization. Layers 0 through 9 are narrow spikes at zero, while the final layer 11, shaped 100 by 27, spreads far wider, from about -0.14 to 0.15](img/weight_baseline.png)
 
 The final layer has gradients that are much larger in magnitude than the remainder of the layers. We can see this more clearly in a tabular representation of the analysis:
 
@@ -607,7 +609,7 @@ Another way of seeing this is the _gradient to data ratio_: what is the scale of
 
 In this particular instance, we introduced this problem by scaling the final linear layer in order to fix the high initial loss. Luckily, the problem largely fixes itself after a small number of iterations (here, after 1,000):
 
-![Histogram of weight gradients for linear layers 0 through 11 after 1,000 training iterations. Most layers now share a similar bell-shaped distribution centered at zero, and the final layer is much closer to the others](weight_baseline_fixed.png)
+![Histogram of weight gradients for linear layers 0 through 11 after 1,000 training iterations. Most layers now share a similar bell-shaped distribution centered at zero, and the final layer is much closer to the others](img/weight_baseline_fixed.png)
 
 ### Update to Data Ratio
 
@@ -622,7 +624,7 @@ with torch.no_grad():
 
 We compare the standard deviation of the update with the standard deviation of the data; we apply a logarithm to make the resulting plot nicer to look at. Now we can visualize how this ratio changes, for each of the weight parameter tensors, over 1000 iterations of optimization:
 
-![Log10 update-to-data ratio over 1,000 iterations for weight parameters 0 through 11, with a black reference line at -3. The embedding, param 0, tracks the reference line, the hidden layers sit slightly above it around -2.5, and the final layer, param 11, starts near -0.8 and drifts down to about -1.5](udr_baseline_initial.png)
+![Log10 update-to-data ratio over 1,000 iterations for weight parameters 0 through 11, with a black reference line at -3. The embedding, param 0, tracks the reference line, the hidden layers sit slightly above it around -2.5, and the final layer, param 11, starts near -0.8 and drifts down to about -1.5](img/udr_baseline_initial.png)
 
 The plot includes a reference line at `1e-3`, which represents the case where updates are 1000x smaller in magnitude than the data[^udr]. We see that the embedding matrix follows this reference quite closely and the hidden layers are nearby, but the final linear layer has a ratio that is much higher than the rest (although it does fall off after several hundred iterations). This layer is an outlier for the same reason discussed above: we artificially shrunk the weights in this tensor to shrink the logits and avoid high initial loss.
 
@@ -630,64 +632,116 @@ The plot includes a reference line at `1e-3`, which represents the case where up
 
 We determined our learning rate in the [previous post]({{< relref "2026-11-17-makemore-init" >}}) through some experimentation; we know the value is reasonable, so its not surprising that our ratios here look good. We can examine how this plot changes when we tweak the learning rate. With a learning rate that is too low (`0.001`), the ratio for most of the layers falls well under the reference:
 
-![Log10 update-to-data ratio over 1,000 iterations with learning rate 0.001. Params 0 through 9 sit far below the -3 reference line, between about -6 and -5, while the final layer, param 11, stays just above it near -2.7](udr_baseline_low.png)
+![Log10 update-to-data ratio over 1,000 iterations with learning rate 0.001. Params 0 through 9 sit far below the -3 reference line, between about -6 and -5, while the final layer, param 11, stays just above it near -2.7](img/udr_baseline_low.png)
 
 And if the learning rate is too high (`1`) they all sit well above it:
 
-![Log10 update-to-data ratio over 1,000 iterations with learning rate 1. Every parameter sits far above the -3 reference line: params 0 through 9 around -1.5, and the final layer, param 11, near -0.5](udr_baseline_high.png)
+![Log10 update-to-data ratio over 1,000 iterations with learning rate 1. Every parameter sits far above the -3 reference line: params 0 through 9 around -1.5, and the final layer, param 11, near -0.5](img/udr_baseline_high.png)
 
-## bringing it all together: forgetting to apply fan-in in linear layer init
+## An Integration Test
 
-remove the line where we divide by sqrt(fan_in) in linear layer normalization
+We've now seen four different analysis tools we can use to diagnose issues in a neural network:
 
-- activations are saturated
-- gradients are messed up
-- histogram for weights is messed up
-- discrepancy in how fast layers are learning
+- The [activation distribution](#the-activation-distribution) produced by the network's nonlinearities
+- The [gradient distribution](#activation-gradient-distribution) for these same nonlinearities
+- The gradient distribution for the weight matrices maintained by the [linear layers](#weight-gradient-distribution)
+- The [update-to-data ratio](#update-to-data-ratio) for the network's weight matrices as a function of training step
 
-## bringing back batchnorm
+Each of these tools inspect a different part of the network's architecture, and reveal faulty design and configurations in slightly different ways. Put another way, errors in the network _manifest_ differently across these four analyses. We've seen some examples of how these errors manifest in isolation above. Now, I want to look at how a single initialization error manifests across all four of the tools.
 
-TODO
+[Kaiming et al.](https://arxiv.org/abs/1502.01852) tell us to scale our weights at initialization time by dividing by the square root of the layer's fan-in[^in-or-out]. Suppose that we neglect to apply this scaling:
 
-## Appendix
+[^in-or-out]: This is a simplification. The [paper](https://arxiv.org/abs/1502.01852) actually describes how we can scale by dividing by the square root of the fan-in or the square root of the fan-out. The former optimizes for stability in the forward pass while the latter for stability in the backward pass. They find that, in practice, both work.
 
-This section contains additional content for this post.
-
-### Unabridged Loss Log
-
-This contains the unabridged loss log, with results continued from the [previous post]({{< relref "2026-11-17-makemore-init" >}}).
-
-Baseline:
-
-```
-train = 2.1189258098602295
-val   = 2.160738468170166
+```python
+class Linear:
+    def __init__(self, ...) -> None:
+        # ...
+        self.weight = (
+            torch.randn((fan_in, fan_out), generator=generator) # / fan_in**0.5
+        )
 ```
 
-After fixing the initial loss:
+The error manifests across all four analyses. The activations are clearly saturated at the extremes:
 
-```
-train = 2.0693347454071045
-val   = 2.1326169967651367
+![Histogram of tanh activations for layers 1 through 9 without fan-in scaling. Every layer has towering spikes at -1 and 1 and almost nothing in between, showing near-total saturation](img/activation_integration.png)
+
+The gradients for the activations differ significantly in magnitude across the layers:
+
+![Histogram of activation gradients for tanh layers 1 through 9 without fan-in scaling. Layer 9 is a tall, narrow spike at zero, while layer 1 is nearly flat and stretches from about -3.4 to 2.3, so gradient scale differs enormously across layers](img/gradient_integration.png)
+
+As do the gradients for the network's weight matrices:
+
+![Histogram of weight gradients for linear layers 0 through 11 without fan-in scaling. Most layers are a narrow spike at zero, but layer 0 spreads from about -11 to 7 and layer 1 from about -2.4 to 2.5](img/weight_integration.png)
+
+And finally, after 1000 iterations of optimization, the layers in our network are clearly learning at very different rates:
+
+![Log10 update-to-data ratio over 1,000 iterations without fan-in scaling. The parameters fan out into separate bands spanning three orders of magnitude, from param 11 and param 0 near -1.5 down to param 9 near -4, with the -3 reference line in the middle](img/udr_integration.png)
+
+## Bringing Back BatchNorm
+
+Finally, we'll now update the network architecture to implement batch normalization, and look at how this stabilizes the network.
+
+The construction of the network now looks like:
+
+```python
+# embedding layer
+C = torch.randn((len(vocab), embedding_dimension), generator=g)
+layers = [
+    Linear(embedding_dimension * BLOCK_SIZE, hidden_layer_size, generator=g),
+    BatchNorm1d(hidden_layer_size),
+    Tanh(),
+    Linear(hidden_layer_size, hidden_layer_size, generator=g),
+    BatchNorm1d(hidden_layer_size),
+    Tanh(),
+    Linear(hidden_layer_size, hidden_layer_size, generator=g),
+    BatchNorm1d(hidden_layer_size),
+    Tanh(),
+    Linear(hidden_layer_size, hidden_layer_size, generator=g),
+    BatchNorm1d(hidden_layer_size),
+    Tanh(),
+    Linear(hidden_layer_size, hidden_layer_size, generator=g),
+    BatchNorm1d(hidden_layer_size),
+    Tanh(),
+    Linear(hidden_layer_size, len(vocab), generator=g),
+    BatchNorm1d(len(vocab)),
+]
 ```
 
-After fixing `tanh` saturation:
+We follow the transform, normalization, nonlinearity motif described [earlier](#a-real-world-example-resnet). We also have to change one line in the initialization scaling setup to account for the fact that the final layer is now a `BatchNorm1d`:
 
-```
-train = 2.036147117614746
-val   = 2.101691484451294
-```
-
-After adding Kaiming initialization:
-
-```
-train = 2.0376644134521484
-val   = 2.106989622116089
+```python
+with torch.no_grad():
+    # make last layer less confident
+    # was: layers[-1].weight *= 0.1
+    layers[-1].gamma *= 0.1
 ```
 
-With batch normalization:
+Now, suppose that we make two errors in our initialization:
 
-```
-train = 2.0668270587921143
-val   = 2.104844808578491
-```
+- We don't apply the scaling to the weight matrices of the linear layers
+- We don't apply any gain to the scaling of these same weight matrices
+
+Now, the weight matrices for our linear layers are just initialized as random samples from a unit gaussian. We saw before that just applying one of these errors (failing to scale by the square root of the fan-in) caused errors to manifest across all of the various analyses we performed. Now, in the presence of normalization, the network still largely behaves.
+
+The activations look good:
+
+![Histogram of tanh activations for layers 2 through 14 with batch normalization and no weight scaling. All five layers overlap with a broad, fairly even spread across -1 to 1 and only mild bumps toward the extremes](img/activation_batchnorm.png)
+
+As do the gradients for the activations:
+
+![Histogram of activation gradients for tanh layers 2 through 14 with batch normalization. All five layers are similar bell-shaped curves centered at zero within about ±0.01, with deeper layers slightly taller and narrower](img/gradient_batchnorm.png)
+
+The gradients for the weight matrices are not ideal, but they don't explode or vanish completely like we saw previously:
+
+![Histogram of weight gradients for the linear layers with batch normalization. Most layers overlap as narrow peaks at zero within about ±0.005, while the final layer, param 21, is a much taller spike and the embedding, param 0, has wide tails out to about ±0.025](img/weight_batchnorm.png)
+
+The biggest issue arises in the updates. With poor initialization, our updates are about 10x smaller than we want:
+
+![Log10 update-to-data ratio over 1,000 iterations with batch normalization and the original learning rate. Every parameter sits below the -3 reference line: the embedding, param 0, climbs to about -3.25, and the rest settle between about -4.25 and -3.75](img/udr_batchnorm.png)
+
+We can recover solid performance here by updating the learning rate (multiplying it by 10):
+
+![Log10 update-to-data ratio over 1,000 iterations with batch normalization and a 10x higher learning rate. The hidden layers settle just above the -3 reference line, params 1 and 21 near -2.6, and the embedding, param 0, near -2.1](img/udr_batchnorm_fixed.png)
+
+Now the updates are roughly in line with where they should be.
