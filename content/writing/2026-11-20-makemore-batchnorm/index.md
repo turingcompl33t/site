@@ -1,6 +1,6 @@
 +++
-title = 'TODO'
-date = 2026-11-20
+title = 'Network Stability and Normalization'
+date = 2026-12-02
 slug = 'makemore-batchnorm'
 description = 'TODO'
 tags = ['ai', 'language-models', 'neural-networks']
@@ -60,7 +60,7 @@ this is the batch size (32) by the number of neurons in the hidden layer (200)
 
 the transformation that we want to implement looks like this:
 
-![batchnorm](batchnorm.png)
+![Algorithm 1 from the batch normalization paper: compute the mini-batch mean and variance, normalize each input by subtracting the mean and dividing by the square root of the variance plus epsilon, then scale by gamma and shift by beta](batchnorm.png)
 
 first we compute the mean across all pre-activations in the batch:
 
@@ -212,7 +212,7 @@ Our goal is to examine the implementation of ResNet and cross-reference it with 
 
 The architecture diagram from the [original paper](https://arxiv.org/abs/1512.03385) compares ResNet (far right) with two alternative architectures for the ImageNet competition:
 
-![resnet architecture](https://debuggercafe.com/wp-content/uploads/2021/04/resnet_architecture-2.png)
+![Side-by-side architecture diagrams from the ResNet paper: VGG-19, a 34-layer plain network, and a 34-layer residual network whose stacked convolutional layers are bridged by skip connections](https://debuggercafe.com/wp-content/uploads/2021/04/resnet_architecture-2.png)
 
 The architectural differences between ResNet and the others are unimportant for our purposes here. What is important is the fact that each box in the architecture diagram for ResNet, which represents a layer in the network, is implemented by an instance of the [`Bottleneck`](https://github.com/pytorch/vision/blob/4174d08e42fb04453a373a1208bb086913347adf/torchvision/models/resnet.py#L108) class from the torchvision implementation[^basicblock].
 
@@ -310,93 +310,306 @@ It turns out that this is an archetypal structure in the forward pass of a neura
 2. normalization
 3. nonlinearity
 
-Furthermore, our prelimary results above point towards _why_ such a structure is common. A normalization step like batch normalization stabilizes the training process for a network; it allows us to achieve good behavior during optimization even when we can't determine an ideal initial setting for the network's parameters. In the next sections, we'll discuss stability in more detail, and look specifically at how normalization helps us achieve it.
+Furthermore, our prelimary results above point towards _why_ such a structure is common. A normalization step like batch normalization stabilizes the training process for a network; it allows us to achieve good behavior during optimization even when we can't determine an ideal initial setting for the network's parameters. Later on, we'll discuss stability in more detail, and look specifically at how normalization helps us achieve it.
 
-## pytorch batchnorm comparison
+## Pytorch's `BatchNorm1d`
 
-link here: https://docs.pytorch.org/docs/2.15/generated/torch.nn.BatchNorm1d.html
+We saw above that the default normalization layer in ResNet is `BatchNorm2d`, automatically applied in the constructor for `Bottleneck` if no caller-supplied normalization callback is provided. ResNet uses a two-dimensional implementation of batch normalization because the network is designed for computer vision tasks where the input has two-dimensional spatial structure. Our network is designed for text, and our implementation of batch normalization has only a single dimension. Luckily, PyTorch includes the implementation of a number of different [normalization layers](https://docs.pytorch.org/docs/2.15/nn.html#normalization-layers), including the one-dimensional implementation of batch normalization, [`BatchNorm1d`](https://docs.pytorch.org/docs/2.15/generated/torch.nn.BatchNorm1d.html#torch.nn.BatchNorm1d). 
 
-things to look at:
+Comparing our implementation with PyTorch's is instructive because it shows how our concepts are mapped onto a production machine learning library.
 
-- number of features
-- momentum: the `0.001` in our example, when using running stats for computing the mean and std over the entire training set; heuristic is can use a higher momentum with larger batch sizes
-- affine controls whether we include the bngain and bnbias terms as learnable parameters
-- track_running_stats does the obvious thing
+The signature for the class constructor looks like:
 
-## pytorch-ifying the code
-
-linear layer from pytorch: https://docs.pytorch.org/docs/2.15/generated/torch.nn.Linear.html
-
-bathnorm 1d layer from pytorch: https://docs.pytorch.org/docs/2.15/generated/torch.nn.BatchNorm1d.html#torch.nn.BatchNorm1d
-
-the interaction between the gain setting (5/3) and the resulting distribution of the activations (outputs of the tanh layers)
-
-no gain means that the values collapse to zero because we have all of these stacked linear layers with interspersed tanh
-too much gain causes more saturation at the extremes of the distribution (-1 and 1)
-
-**activation distirbution**
-
-the plot shows the activation distribution from each of the tanh layers in the network; we can see what proportion of activations are saturated at the extremes (-1, 1)
-
-the first tanh has the highest level of saturation, and then the distribution stabilizes
-
-the reason this stabilizes is because gain is set to 5/3 (revist the kaiming init findings from the previous post)
-
-explore how the output distribution looks when we play with gain:
-- gain = 1 (no gain, too low) -> with no gain, the distribution starts to get squashed, tends toward 0
-- gain = 3 (too high) -> saturated activations, inputs too high in magnitude
-
-andrej doesn't know where the gain value of 5/3 comes from in pytorch
-
-```
-layer 1 (      Tanh): mean +0.023153 std 0.76 saturated: 19.81%
-layer 3 (      Tanh): mean -0.040592 std 0.69 saturated: 10.03%
-layer 5 (      Tanh): mean +0.000275 std 0.67 saturated: 7.56%
-layer 7 (      Tanh): mean +0.000204 std 0.66 saturated: 5.97%
-layer 9 (      Tanh): mean -0.023259 std 0.66 saturated: 5.81%
+```python
+class BatchNorm1d(num_features, eps=1e-05, momentum=0.1, affine=True, track_running_stats=True, device=None, dtype=None, *, bias=True)
 ```
 
-**gradient distribution**
+The class documentation states that the module applies batch normalization over the input, according to the formula:
 
-gradient distribution looks reasonable; what we are looking for is that all of the layers here have roughly the same distribution, things are not shrinking or exploding as we progress backward through the network
+$$y = \frac{x - E[x]}{\sqrt{Var[X] - \epsilon}} * \gamma + \beta$$
 
-again, play with the gain here again:
-- gain (0.5) too small
-- gain (3) too large
+A difference to notice between the PyTorch implementation and ours is that PyTorch expresses the normalization in terms of the mean and variance, whereas we do so in terms of mean and standard deviation. 
 
-```
-layer 1 (Tanh:>10): mean -0.000012, std 3.749618e-04
-layer 3 (Tanh:>10): mean -0.000017, std 3.736345e-04
-layer 5 (Tanh:>10): mean +0.000017, std 3.333670e-04
-layer 7 (Tanh:>10): mean -0.000013, std 3.229552e-04
-layer 9 (Tanh:>10): mean -0.000013, std 3.186029e-04
+The only required, positional argument to the constructor is `num_features`, which determines the number of features in the input. In our implementation, we specified this dimension when initializing the gain and bias tensors:
+
+```python
+# initialization
+bngain = torch.ones((1, hidden_layer_size))
+bnbias = torch.zeros((1, hidden_layer_size))
 ```
 
-**weight gradient distribution**
+And again when initializing the running estimates for batch mean and standard deviation:
 
-looking at all of the parameters, but just those that are contained in 2d tensor (i.e. the weight tensors in the linear layers)
-
-for these, we are looking at their gradients
-
-gradient to data ratio: what is the scale of the gradient relative to the scale of the data; this matters for the update step
-
-values in grad are 1000x smaller than the values in data, apart from the final layer
-
-gradients in the last layer are about 10x greater than those for the remainder of the layers, meaning that we would be training this layer 10x faster than the others
-
-this basically fixes itself after a small number of training steps
-
-```
-weight (27, 10) | mean +0.000134 | std 1.144639e-03 | grad:data ratio 1.143812e-03
-weight (30, 100) | mean +0.000021 | std 1.148404e-03 | grad:data ratio 3.833732e-03
-weight (100, 100) | mean -0.000022 | std 1.067873e-03 | grad:data ratio 6.388519e-03
-weight (100, 100) | mean -0.000016 | std 9.835946e-04 | grad:data ratio 5.850365e-03
-weight (100, 100) | mean +0.000001 | std 8.511993e-04 | grad:data ratio 5.088820e-03
-weight (100, 100) | mean +0.000001 | std 8.098918e-04 | grad:data ratio 4.896487e-03
-weight (100, 27) | mean +0.000000 | std 2.349310e-02 | grad:data ratio 2.231334e+00
+```python
+# initialization
+bnmean_running = torch.zeros((1, hidden_layer_size))
+bnstd_running = torch.ones((1, hidden_layer_size))
 ```
 
-**update to data ratio**
+The `momentum` parameter controls the updates to the running mean and variance. In our implementation, we used a momentum of `0.001`:
+
+```python
+# in forward pass
+with torch.no_grad():
+    bnmean_running = 0.999 * bnmean_running + 0.001 * bnmeani
+    bnstd_running = 0.999 * bnstd_running + 0.001 * bnstdi
+```
+
+In `BatchNorm1d`, the default value for `momentum` is `0.01`, or 10x larger than our value. A heuristic that we can use here is that momentum can be larger with larger batch sizes. In our case, the small batch size of 32 suggests that a smaller value for `momentum` is appropriate.
+
+The `affine` parameter controls whether the batch normalization layer contains learnable parameters. In our implementation, we called these gain (`bngain`) and bias (`bnbias`), while in PyTorch they are referred to as $\gamma$ and $\beta$. Our implementation always assumes that the normalization layer contains learnable parameters.
+
+Finally, the `track_running_stats` parameter controls whether running estimates for batch mean and variance (or standard deviation) are kept during training. If this is disabled, we have to compute batch statistics at evaluation time. 
+
+## Modularizing the Implementation
+
+In the final part of this discussion of training stability, we'll analyze how initialization and normalization influence different statistical properties of a network. Currently, the network architecture itself contains only a single hidden layer, but these properties are more evident once the network grows in depth. We'll therefore refactor the current network implementation to modularize it and make it easier to stack the layers we've already built into a deeper architecture.
+
+All of the code for this portion of the post is in [`mlp_pytorch.ipynb`](https://github.com/turingcompl33t/makemore-and-friends/blob/master/makemore/src/notebooks/mlp_pytorch.ipynb) in my [`makemore`](https://github.com/turingcompl33t/makemore-and-friends/tree/master/makemore) repository.
+
+### Refactoring the Linear Layer
+
+First, we'll refactor our linear layer implementation to resemble the [`Linear`](https://docs.pytorch.org/docs/2.15/generated/torch.nn.Linear.html) layer from PyTorch:
+
+```python
+class Linear:
+
+    def __init__(
+        self,
+        fan_in: int,
+        fan_out: int,
+        bias: bool = True,
+        generator: Generator = Generator().manual_seed(1337),
+    ) -> None:
+        self.weight = (
+            torch.randn((fan_in, fan_out), generator=generator) / fan_in**0.5
+        )
+        self.bias = torch.zeros(fan_out) if bias else None
+
+    def __call__(self, x: torch.Tensor) -> torch.Tensor:
+        self.out = x @ self.weight
+        if self.bias is not None:
+            self.out += self.bias
+        return self.out
+
+    def parameters(self) -> list[torch.Tensor]:
+        return [self.weight] + ([] if self.bias is None else [self.bias])
+```
+
+Previously, the initialization for our hidden layer parameters looked like:
+
+```python
+kaiming_init_scale = (5 / 3) / ((BLOCK_SIZE * embedding_dimension) ** 0.5)
+W1 = (
+    torch.randn(
+        (
+            BLOCK_SIZE * embedding_dimension,
+            hidden_layer_size,
+        ),
+        generator=g,
+    )
+    * kaiming_init_scale
+)
+b1 = torch.randn(hidden_layer_size, generator=g) * 0.01
+```
+
+The dimensions of the weight matrix and the bias vector are now specified explicitly by the parameters `fan_in` and `fan_out`; this keeps knowledge of the higher-level architecture out of the implementation of the layer. 
+
+To initialize the weight matrix, we sample randomly from a guassian and then scale by dividing by the square root of the `fan_in`. This is identical to the initialization performed previously through the `kaimining_init_scale`, apart from the fact that we don't apply the _gain_ (5/3) in the numerator[^previous]. We'll apply this later when we construct the network, outside of the layer itself.
+
+[^previous]: See the [previous post]({{< relref "2026-11-17-makemore-init" >}}) for more details on Kaiming initialization.
+
+### Refactoring the BatchNorm Layer
+
+Next up is the implementation of the batch normalization layer. We've already discussed the signature of PyTorch's [`BatchNorm1d`](https://docs.pytorch.org/docs/2.15/generated/torch.nn.BatchNorm1d.html#torch.nn.BatchNorm1d) (see [above](#pytorchs-batchnorm1d)), and the refactor here is modeled on that implementation:
+
+```python
+class BatchNorm1d:
+    def __init__(
+        self, dim: int, eps: float = 1e-5, momentum: float = 0.1
+    ) -> None:
+        self.eps = eps
+        self.momentum = momentum
+        self.training = True
+        # parameters (trained with gradient descent)
+        self.gamma = torch.ones(dim)
+        self.beta = torch.zeros(dim)
+        # buffers (trained with running momentum update)
+        self.running_mean = torch.zeros(dim)
+        self.running_var = torch.ones(dim)
+
+    def __call__(self, x: torch.Tensor) -> torch.Tensor:
+        # batch mean
+        xmean = x.mean(0, keepdim=True) if self.training else self.running_mean
+        # batch variance
+        xvar = x.var(0, keepdim=True) if self.training else self.running_var
+
+        xhat = (x - xmean) / torch.sqrt(xvar + self.eps)
+        self.out = self.gamma * xhat + self.beta
+
+        # update the buffers
+        if self.training:
+            with torch.no_grad():
+                self.running_mean = (
+                    1 - self.momentum
+                ) * self.running_mean + self.momentum * xmean
+                self.running_var = (
+                    1 - self.momentum
+                ) * self.running_var + self.momentum * xvar
+
+        return self.out
+
+    def parameters(self) -> list[torch.Tensor]:
+        return [self.gamma, self.beta]
+```
+
+Our _gain_ and _bias_ parameters for the batch normalization layer are now called `gamma` and `beta` to match the implementation in PyTorch, but their initialization is identical. The implementation of the forward pass is also identical, apart from the fact that we now express the standard deviation in terms of the variance, and add an epsilon term to the normalization step to provide numerical stability.
+
+This implementation always assumes that the layer has learnable parameters (`affine=True` in PyTorch) and that running stats for batch mean and variance are maintained (`track_running_stats=True`).
+
+### Refactoring the Nonlinearity
+
+Finally, we pull out the nonlinearity, hyperbolic tangent, to its own layer:
+
+```python
+class Tanh:
+    def __call__(self, x: torch.Tensor) -> torch.Tensor:
+        self.out = torch.tanh(x)
+        return self.out
+
+    def parameters(self) -> list[torch.Tensor]:
+        return []
+```
+
+This layer doesn't need any initialization because it doesn't have any proper state, like learnable parameters. It does have an instance variable, `out`, which stores the output after applying the `tanh` function. We'll use this variable later to extract the activations of our network.
+
+## Analyzing the Network
+
+Now that all of the individual network layers are modularized, we can construct deeper networks and examine them in more detail to see how factors like initialization and normalization influence stability.
+
+To construct our network, we set some fixed values for the embedding dimension and the hidden layer size. See my post on [makemore MLP]({{< relref "2026-08-22-makemore-mlp" >}}) for further details on what aspects of the architecture these variables control.
+
+```python
+# the character embedding dimension
+embedding_dimension = 10
+# the number of neurons in the hidden layer
+hidden_layer_size = 100
+
+g = torch.Generator().manual_seed(2147483647)
+```
+
+Then, we construct the network itself out of the components we just defined. For now we elide normalization layers to assess the properties of the network without them. Later, we'll add them back in and observe how it changes things.
+
+```python
+# embedding layer
+C = torch.randn((len(vocab), embedding_dimension), generator=g)
+layers = [
+    Linear(embedding_dimension * BLOCK_SIZE, hidden_layer_size, generator=g),
+    Tanh(),
+    Linear(hidden_layer_size, hidden_layer_size, generator=g),
+    Tanh(),
+    Linear(hidden_layer_size, hidden_layer_size, generator=g),
+    Tanh(),
+    Linear(hidden_layer_size, hidden_layer_size, generator=g),
+    Tanh(),
+    Linear(hidden_layer_size, hidden_layer_size, generator=g),
+    Tanh(),
+    Linear(hidden_layer_size, len(vocab), generator=g),
+]
+```
+
+The network has five hidden layers, arranged sequentially, following the "linear then nonlinearity" motif described in a [previous section](#a-real-world-example-resnet).
+
+To complete network initialization, we apply some of the initialization tweaks discussed in the [previous post]({{< relref "2026-11-17-makemore-init" >}}):
+
+```python
+with torch.no_grad():
+    # make last layer less confident
+    layers[-1].weight *= 0.1
+    # all other layers, apply gain
+    for layer in layers[:-1]:
+        if isinstance(layer, Linear):
+            layer.weight *= 5 / 3
+
+parameters = [C] + [p for layer in layers for p in layer.parameters()]
+print(sum(p.nelement() for p in parameters))
+for p in parameters:
+    p.requires_grad = True
+```
+
+Scaling down the initial parameters for the final layer fixes the network's high initial loss. For all linear layers that are not the output layer, we apply a _gain_ to the layer's parameters. The general principle of applying a gain here comes from [_Delving Deep into Rectifiers_](https://arxiv.org/abs/1502.01852), and some of the intuition surrounding it is discussed in my [previous post]({{< relref "2026-11-17-makemore-init" >}}). The specific value of `5/3` for _gain_ comes from PyTorch's [initialization implementation](https://docs.pytorch.org/docs/2.14/nn.init.html#torch.nn.init.calculate_gain) where it is the recommended gain value for the tanh activation function.
+
+The optimization loop code is effectively unchanged from the hand-rolled version shown earlier in this post. The complete source is available [on GitHub](https://github.com/turingcompl33t/makemore-and-friends/blob/master/makemore/src/notebooks/mlp_pytorch.ipynb).
+
+With the network initialized and the optimization steps available, we can start to analyze our network with an eye towards how initialization influences various statistical properties. The following sections each describe an indiviudal property we can examine and how it can be used to detect improper initialization.
+
+### The Activation Distribution
+
+The first property we can examine is the _activation distribution_. This is the value produced by each of the network's tanh layers. We can run optimization for a single step and then plot the distribution of these activations for each tanh layer in the network:
+
+![Histogram of tanh activations for layers 1, 3, 5, 7, and 9 with gain 5/3. Layer 1 spikes sharply at -1 and 1, while the deeper layers have similar, roughly flat distributions with mild bumps at the extremes](activation_baseline_initial.png)
+
+We can see a couple of things in this initial plot. Layer 1 has the highest proportion of activations that are saturated at the extremes (-1 and 1). After this, the remaining four layers show relatively similar distributions for their activations. 
+
+We haven't applied batch normalization yet, so the reason that the distribution of our activations looks reasonable is because we applied scaling to the weights in each linear layer of the network. Specifically, we initiliaze the weights to be randomly sampled from a guassian (mean 0, variance 1), and then scaled according to [Kaiming init](https://docs.pytorch.org/docs/2.14/nn.init.html#torch.nn.init.kaiming_normal_).
+
+We can see the effect of this initialization by updating the scaling and re-plotting the activations. For instance, if we set the gain to `1` instead of `5/3` (effectively, no gain) the distribution looks like:
+
+![Histogram of tanh activations for layers 1 through 9 with gain 1. Layer 1 is spread across the full range from -1 to 1, and each deeper layer is progressively more concentrated around zero](activation_baseline_low.png)
+
+Now the activations trend towards zero as we progress deeper into the network in the forward pass. tanh is a "squashing" function, so without the gain applied at each layer, the values continue to get smaller through each layer.
+
+Setting the gain to a value that is too high, like `3`, is also problematic:
+
+![Histogram of tanh activations for layers 1 through 9 with gain 3. Every layer has tall spikes at -1 and 1 and very few values in between, showing heavy saturation](activation_baseline_high.png)
+
+Now the inputs to the activation function are too high in magnitude, resulting in most of the activations being saturated at the extremes of the distribution (-1 and 1).
+
+### Activation Gradient Distribution
+
+We can perform the same analysis on the backward pass of the network by inspecting the distribution of the gradients. Here, we plot the distribution of the gradients for each of the tanh layers in the network:
+
+![Histogram of gradients for tanh layers 1 through 9 with gain 5/3. All five layers overlap as similar bell-shaped curves centered at zero, spanning roughly -0.001 to 0.001](gradient_baseline_initial.png)
+
+The gradient distribution looks reasonable. In general, the property we hope to observe is that all of the layers here have roughly the same distribution, and the gradients are not shrinking or exploding as we progress backward through the network.
+
+We can again play with the gain here to see how an improperly initialized network manifests in the gradients. With a gain of `0.5` (too low):
+
+![Histogram of gradients for tanh layers 1 through 9 with gain 0.5. Layer 9 has the widest, flattest distribution, and each earlier layer is progressively narrower and taller, with layer 1 a sharp spike at zero](gradient_baseline_low.png)
+
+The final layer has the widest, flattest distribution, and each earlier layer is progressively narrower, concentrating around zero. Gradients vanish as they flow backward. With a gain of `3` (too high):
+
+![Histogram of gradients for tanh layers 1 through 9 with gain 3. Layer 1 has the widest, flattest distribution, and each later layer is progressively narrower and taller, with layer 9 peaking sharply near zero](gradient_baseline_high.png)
+
+The opposite occurs. The first layer has the widest, flattest distribution and each later layer is progressively narrower and taller, with the final layer concetrating near zero. Gradients explode as we progress through the backward pass. In both cases, the gradient distributions change as we progress backwards through the network, and this phenomenon indicates instability.
+
+### Weight Gradient Distribution
+
+We can perform the same analysis of the gradient distribution for the weight matrices in the network's linear layers. Where the gradient distribution for the activations looked good with a gain of `5/3`, the same distribution for the weight matrices tells a different story:
+
+![Histogram of weight gradients for the linear layers 0 through 11 at initialization. Layers 0 through 9 are narrow spikes at zero, while the final layer 11, shaped 100 by 27, spreads far wider, from about -0.14 to 0.15](weight_baseline.png)
+
+The final layer has gradients that are much larger in magnitude than the remainder of the layers. We can see this more clearly in a tabular representation of the analysis:
+
+| Layer | Shape | Std | Grad:Data Ratio |
+|------:|:------|----:|----------------:|
+| 0 | (27, 10) | 1.365078e-03 | 1.364090e-03 |
+| 1 | (30, 100) | 1.207430e-03 | 3.871660e-03 |
+| 3 | (100, 100) | 1.096730e-03 | 6.601988e-03 |
+| 5 | (100, 100) | 9.893572e-04 | 5.893091e-03 |
+| 7 | (100, 100) | 8.623432e-04 | 5.158124e-03 |
+| 9 | (100, 100) | 7.388576e-04 | 4.415211e-03 |
+| 11 | (100, 27) | 2.364824e-02 | 2.328203e+00 |
+
+The gradients in the last layer are about 10x greater than those for the remainder of the layers, meaning that we would be training this layer 10x faster than the others.
+
+Another way of seeing this is the _gradient to data ratio_: what is the scale of the gradient relative to the scale of the data? This focuses the analysis on the thing that actually matters, because the magnitude of the gradient matters only insofar as it influences the parameter update that will occur. When we look at this ration, we see that the values of the gradients are generally 1000x smaller than the values in data, apart from the final layer, which has gradients that are slightly larger than the data.
+
+In this particular instance, we introduced this problem by scaling the final linear layer in order to fix the high initial loss. Luckily, the problem largely fixes itself after a small number of iterations (here, after 1,000):
+
+![Histogram of weight gradients for linear layers 0 through 11 after 1,000 training iterations. Most layers now share a similar bell-shaped distribution centered at zero, and the final layer is much closer to the others](weight_baseline_fixed.png)
+
+### Update to Data Ratio
 
 makes explicit part of the analysis from the previous plot; what we care about is not the gradient to data ratio, but rather the update to data ratio, this is the amount by which we will actually change the data in these tensors
 
