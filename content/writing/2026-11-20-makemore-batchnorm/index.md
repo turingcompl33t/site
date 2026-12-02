@@ -611,30 +611,30 @@ In this particular instance, we introduced this problem by scaling the final lin
 
 ### Update to Data Ratio
 
-makes explicit part of the analysis from the previous plot; what we care about is not the gradient to data ratio, but rather the update to data ratio, this is the amount by which we will actually change the data in these tensors
+As a final analysis, we can refine the gradient to data ratio from above to examine the _update to data ratio_. I said there that the magnitude of the gradient only matters insofar as it influences the parameter update that occurs. The update to data ratio measures this explicitly, by accounting for both the gradient magnitude relative to the data as well as the learning rate, thereby capturing exactly the feature that we'd like to examine.
+
+To enable this analysis, we add a new statistic-tracking line in the optimization loop:
 
 ```python
 with torch.no_grad():
     ud.append([(lr*p.grad.std() / p.data.std()).log10().item() for p in parameters])
 ```
 
-compare the stddev of the update with the stddev of the data, take the log for recording / visualization purposes
+We compare the standard deviation of the update with the standard deviation of the data; we apply a logarithm to make the resulting plot nicer to look at. Now we can visualize how this ratio changes, for each of the weight parameter tensors, over 1000 iterations of optimization:
 
-now we visualize this after 1000 iterations of optimization, and see how this looks over time
+![Log10 update-to-data ratio over 1,000 iterations for weight parameters 0 through 11, with a black reference line at -3. The embedding, param 0, tracks the reference line, the hidden layers sit slightly above it around -2.5, and the final layer, param 11, starts near -0.8 and drifts down to about -1.5](udr_baseline_initial.png)
 
-we plot this with a "guide" for what the value should be, based on some prior, in this case 1e-3 -> this represents the case where the updates are 1000x smaller in magnitude than the data
+The plot includes a reference line at `1e-3`, which represents the case where updates are 1000x smaller in magnitude than the data[^udr]. We see that the embedding matrix follows this reference quite closely and the hidden layers are nearby, but the final linear layer has a ratio that is much higher than the rest (although it does fall off after several hundred iterations). This layer is an outlier for the same reason discussed above: we artificially shrunk the weights in this tensor to shrink the logits and avoid high initial loss.
 
-the last layer is an outlier here because we artificially shrunk down the weights here to make the softmax less confident; we did this to fix an error in intialization (high initial loss, last post)
+[^udr]: `1e-3` is a heuristic. It means each step changes a weight by about 0.1% of its scale, which is small enough that noisy mini-batch updates average out and large enough that weights can move substantially over a few thousand steps.
 
-in our initialization code, this looks like:
+We determined our learning rate in the [previous post]({{< relref "2026-11-17-makemore-init" >}}) through some experimentation; we know the value is reasonable, so its not surprising that our ratios here look good. We can examine how this plot changes when we tweak the learning rate. With a learning rate that is too low (`0.001`), the ratio for most of the layers falls well under the reference:
 
-```python
-layers[-1].weight *= 0.1
-```
+![Log10 update-to-data ratio over 1,000 iterations with learning rate 0.001. Params 0 through 9 sit far below the -3 reference line, between about -6 and -5, while the final layer, param 11, stays just above it near -2.7](udr_baseline_low.png)
 
-experiments to run here:
-- learning rate too low
-- learning rate too high
+And if the learning rate is too high (`1`) they all sit well above it:
+
+![Log10 update-to-data ratio over 1,000 iterations with learning rate 1. Every parameter sits far above the -3 reference line: params 0 through 9 around -1.5, and the final layer, param 11, near -0.5](udr_baseline_high.png)
 
 ## bringing it all together: forgetting to apply fan-in in linear layer init
 
@@ -645,11 +645,9 @@ remove the line where we divide by sqrt(fan_in) in linear layer normalization
 - histogram for weights is messed up
 - discrepancy in how fast layers are learning
 
-## todo
+## bringing back batchnorm
 
-how to organize these final sections?
-- show the tools first -> the visualizations and what they show, on the baseline
-- then explore how they can show issues with the network, primarily issues in the gain setting
+TODO
 
 ## Appendix
 
