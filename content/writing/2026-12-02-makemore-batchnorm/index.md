@@ -6,9 +6,9 @@ description = 'Implementing Batch Normalization for a Small Network, and Explori
 tags = ['ai', 'language-models', 'neural-networks']
 +++
 
-In the [prior post]({{< relref "2026-11-17-makemore-init" >}}) in this series, we improved the performance of a neural network by correcting initialization issues. We explored the idea that initialization is an important factor in the overall performance of the network, and we looked at specific interventions to apply to achieve better performance through proper initialization. 
+In the [prior post]({{< relref "2026-11-17-makemore-init" >}}) in this series, I improved the performance of a neural network by correcting initialization issues. The post explored the idea that initialization is an important factor in the overall performance of the network, and I looked at specific interventions to apply to achieve better performance through proper initialization. 
 
-We saw that initialization is important, but it's brittle, and in practice it's hard to arrive at good initialization settings for deep networks. Our example worked well because the network is small (only a single hidden layer). Deriving similarly-optimized values empirically for deeper networks would be much harder (if not infeasible).
+The post concluded that initialization is important, but it's brittle, and in practice it's hard to arrive at good initialization settings for deep networks. The example worked well because the network is small (only a single hidden layer). Deriving similarly-optimized values empirically for deeper networks would be much harder (if not infeasible).
 
 In this post, we'll explore a more scalable approach to robust optimization with neural networks: normalization. We'll implement the influential [batch normalization](https://arxiv.org/abs/1502.03167) technique from scratch with our toy network, and then we'll analyze how interventions like initialization settings and normalization influence the network's internals to improve performance. 
 
@@ -92,7 +92,7 @@ hpreact = (hpreact - hpreact.mean(dim=0, keepdim=True)) / hpreact.std(dim=0, kee
 
 Notice that all of these operations are differentiable, so we can continue to optimize via gradient descent in the presence of batch norm.
 
-Now, the first three steps of the algorithm in the figure are complete. We could in principle train with this transformation as-is. But we won't achieve a good result because it continues to force the distribution to be unit gaussian throughout training. In practice, we only want it to be this way at initialization. After the first forward pass, we want the optimization process to be able to guide how the distribution should look, within the confines of being roughly unit gaussian.
+The first three steps of the algorithm in the figure are now complete. We could in principle train with this transformation as-is. But we won't achieve a good result because it continues to force the distribution to be unit gaussian throughout training. In practice, we only want it to be this way at initialization. After the first forward pass, we want the optimization process to be able to guide how the distribution should look, within the confines of being roughly unit gaussian.
 
 This is where the last component of the algorithm comes in: scale and shift. We add two additional trainable parameters to the network, thereby allowing the optimization process to guide the normalization layer:
 
@@ -124,7 +124,7 @@ Batch normalization adds a strange feature to our network: coupling between the 
 
 Originally, we added batches to make training more efficient. Without a normalization step, the batch computation effectively treated each example independently, and the batch was merely an efficiency addition.
 
-Now, however, with batch norm, examples are no longer independent. The pre-activations, and therefore the final logits the network produces, are now a function of both an individual example and all of the other examples that are included in its batch.
+Now, however, with batch norm, examples are no longer independent. The pre-activations, and therefore the final logits the network produces, are now a function of both an individual example and all of the other examples that are included in its batch, via the mean and standard deviation calculations.
 
 This coupling introduces a kind of "jitter" for the activations. The activation values for a particular example now depend on the other examples that are included in the same batch, thanks to the normalization step. This ultimately influences the logits produced by the network's output layer as well.
 
@@ -196,7 +196,7 @@ The values are nearly identical. This is the way batch norm is implemented in Py
 
 Now that we've completed a simple implementation of batch normalization, and explored its utility in the training process, it's useful to take a step back and examine how the technique is employed in a "real world" neural network. Doing so confirms the faithfulness of our implementation, and also provides an opportunity to discuss some of the distinctions between it and a production version.
 
-We'll use the Residual Neural Network (ResNet) as this production exemplar. ResNet was introduced by the paper [_Deep Residual Learning for Image Recognition_](https://arxiv.org/abs/1512.03385) by He et al. in 2015. The architecture won first place in both the 2015 [ILSVRC](https://www.reddit.com/r/MachineLearning/comments/3w88it/imagenet_ilsvrc_2015_results/) and [COCO](http://mscoco.org/dataset/#detections-challenge2015) computer vision competitions.
+We'll use the Residual Neural Network (ResNet) as this production exemplar. ResNet was introduced by the paper [_Deep Residual Learning for Image Recognition_](https://arxiv.org/abs/1512.03385) by He et al. in 2015. The architecture was revolutionary at the time it was introduced, and it won first place in both the 2015 [ILSVRC](https://www.reddit.com/r/MachineLearning/comments/3w88it/imagenet_ilsvrc_2015_results/) and [COCO](http://mscoco.org/dataset/#detections-challenge2015) computer vision competitions.
 
 Our goal is to examine the implementation of ResNet and cross-reference it with our simple network that now includes batch normalization. For this, we'll reference the implementation of ResNet from [torchvision](https://github.com/pytorch/vision/tree/main) on [GitHub](https://github.com/pytorch/vision/blob/main/torchvision/models/resnet.py).
 
@@ -205,7 +205,7 @@ The architecture diagram from the [original paper](https://arxiv.org/abs/1512.03
 ![Side-by-side architecture diagrams from the ResNet paper: VGG-19, a 34-layer plain network, and a 34-layer residual network whose stacked convolutional layers are bridged by skip connections](img/resnet_architecture.png)
 _Source: [He et al.](https://arxiv.org/abs/1512.03385), Figure 3._
 
-The architectural differences between ResNet and the others are unimportant for our purposes here. What is important is the fact that each box in the architecture diagram for ResNet, which represents a layer in the network, is implemented by an instance of the [`Bottleneck`](https://github.com/pytorch/vision/blob/4174d08e42fb04453a373a1208bb086913347adf/torchvision/models/resnet.py#L108) class from the torchvision implementation[^basicblock].
+The architectural differences between ResNet and the others are unimportant for our purposes here. What is important is the fact that each box in the architecture diagram for ResNet, which represents a collection of layers in the network, is implemented by an instance of the [`Bottleneck`](https://github.com/pytorch/vision/blob/4174d08e42fb04453a373a1208bb086913347adf/torchvision/models/resnet.py#L108) class from the torchvision implementation[^basicblock].
 
 [^basicblock]: The torchvision implementation also contains a [`BasicBlock`](https://github.com/pytorch/vision/blob/4174d08e42fb04453a373a1208bb086913347adf/torchvision/models/resnet.py#L59). The block that is utilized as the building block for the larger network is determined at construction time, via an [argument](https://github.com/pytorch/vision/blob/4174d08e42fb04453a373a1208bb086913347adf/torchvision/models/resnet.py#L169) passed to the constructor. The [comment](https://github.com/pytorch/vision/blob/4174d08e42fb04453a373a1208bb086913347adf/torchvision/models/resnet.py#L109) at the top of the `Bottleneck` class suggests that the `Bottleneck` implementation is a slightly refined version of `BasicBlock` that achieves better performance in practice.
 
@@ -293,7 +293,7 @@ hpreact = bngain * hpreact + bnbias
 h = torch.tanh(hpreact)
 ```
 
-Where ResNet employs a convolution, we use a linear layer because we're working with text data instead of images. Similarly, where ResNet uses ReLU for its nonlinearity, we use hyperbolic tangent.
+Where ResNet employs a convolution, we use a linear layer because we're working with text data instead of images. Similarly, where ResNet uses ReLU for its nonlinearity, we use tanh.
 
 It turns out that this is an archetypal structure in the forward pass of a neural network, reflected in both ResNet and our implementation:
 
@@ -354,7 +354,9 @@ Finally, the `track_running_stats` parameter controls whether running estimates 
 
 ## Modularizing the Implementation
 
-In the final part of this discussion of training stability, we'll analyze how initialization and normalization influence different statistical properties of a network. Currently, the network architecture itself contains only a single hidden layer, but these properties are more evident once the network grows in depth. We'll therefore refactor the current network implementation to modularize it and make it easier to stack the layers we've already built into a deeper architecture.
+Now that we understand how both initialization and normalization are implemented for a neural network, we'll turn to a slightly-larger scale exploration of optimization stability and network robustness. To do this, we'll analyze how initialization and normalization influence different statistical properties of a network. 
+
+Currently, the network architecture itself contains only a single hidden layer, but these properties are more evident once the network grows in depth. We'll therefore refactor the current network implementation to modularize it and make it easier to stack the layers we've already built into a deeper architecture.
 
 All of the code for this portion of the post is in [`mlp_pytorch.ipynb`](https://github.com/turingcompl33t/makemore-and-friends/blob/master/makemore/src/notebooks/mlp_pytorch.ipynb) in my [`makemore`](https://github.com/turingcompl33t/makemore-and-friends/tree/master/makemore) repository.
 
@@ -489,7 +491,7 @@ hidden_layer_size = 100
 g = torch.Generator().manual_seed(2147483647)
 ```
 
-Then, we construct the network itself out of the components we just defined. For now we elide normalization layers to assess the properties of the network without them. Later, we'll add them back in and observe how it changes things.
+Then, we construct the network itself out of the components we just defined. For now we elide normalization layers to assess the properties of the network without them. [Later](#bringing-back-batchnorm), we'll add them back in and observe how it changes things.
 
 ```python
 # embedding layer
@@ -509,7 +511,7 @@ layers = [
 ]
 ```
 
-The network has five hidden layers, arranged sequentially, following the "linear then nonlinearity" motif described in a [previous section](#a-real-world-example-resnet).
+The network has five hidden layers, arranged sequentially, following the "linear then nonlinearity" motif describe [previously](#a-real-world-example-resnet).
 
 To complete network initialization, we apply some of the initialization tweaks discussed in the [previous post]({{< relref "2026-11-17-makemore-init" >}}):
 
@@ -734,6 +736,8 @@ We can recover solid performance here by updating the learning rate (multiplying
 ![Log10 update-to-data ratio over 1,000 iterations with batch normalization and a 10x higher learning rate. The hidden layers settle just above the -3 reference line, params 1 and 21 near -2.6, and the embedding, param 0, near -2.1](img/udr_batchnorm_fixed.png)
 
 Now the updates are roughly in line with where they should be.
+
+In general, in the presence of normalization, most of the network's statistical properties sit within a reasonable range, even when the network is initialized poorly. Even though the linear layers are not scaled properly here, we can still expect this network to optimize relatively efficiently. This demonstrates why normalization is key enabling factor in training deeper networks: it makes the network robust to non-ideal initial settings by stabilizing the optimization process.
 
 ## Appendix
 

@@ -29,3 +29,4 @@ Each post is accompanied by source code in the [`makemore-and-friends`](https://
 - [A Neural Character Bigram Language Model]({{< relref "2026-08-15-makemore-nn" >}})
 - [Next Token Prediction with MLP]({{< relref "2026-08-22-makemore-mlp" >}})
 - [Improving LM Performance with Better Initialization]({{< relref "2026-11-17-makemore-init" >}})
+- [Network Robustness and Normalization]({{< relref "2026-12-02-makemore-batchnorm" >}})
